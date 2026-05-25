@@ -1,0 +1,838 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="theme-color" content="#070A0F">
+<title>SmartFinance</title>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/react/18.2.0/umd/react.production.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/react-dom/18.2.0/umd/react-dom.production.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/babel-standalone/7.23.2/babel.min.js"></script>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; -webkit-tap-highlight-color: transparent; }
+  html, body { background: #070A0F; min-height: 100vh; overflow-x: hidden; }
+  ::-webkit-scrollbar { display: none; }
+  input::placeholder { color: #64748B; }
+  button { outline: none; font-family: inherit; }
+  @keyframes su { from { transform: translateY(36px); opacity: 0; } to { transform: translateY(0); opacity: 1; } }
+  @keyframes pulse { 0%,100% { opacity:1; } 50% { opacity:0.3; } }
+</style>
+</head>
+<body>
+<div id="root"></div>
+<script type="text/babel">
+const { useState, useEffect, useCallback, useRef } = React;
+
+const C = {
+  bg:"#070A0F", card:"#0E131B", cardHigh:"#121A24",
+  border:"rgba(255,255,255,0.07)", green:"#22C55E", red:"#EF4444",
+  amber:"#F59E0B", blue:"#3B82F6", purple:"#8B5CF6", cyan:"#06B6D4",
+  pink:"#EC4899", orange:"#F97316",
+  t1:"#F8FAFC", t2:"#94A3B8", t3:"#64748B",
+};
+
+const STORAGE_KEY = "smartfinance_data";
+const CURRENT_VERSION = 2;
+
+function saveLocal(data) {
+  try { localStorage.setItem(STORAGE_KEY, JSON.stringify(data)); } catch(e) {}
+}
+function loadLocal() {
+  try { const r = localStorage.getItem(STORAGE_KEY); return r ? JSON.parse(r) : null; } catch(e) { return null; }
+}
+function migrate(data) {
+  if (!data) return null;
+  let d = { ...data };
+  if (!d.version || d.version < 2) {
+    d.version = 2;
+    d.savings = d.savings || { total: 0, fixedGoal: 0 };
+    d.savings.fixedGoal = d.savings.fixedGoal || 0;
+    d.goals = (d.goals || []).map(g => ({ collected: 0, completed: false, ...g }));
+    d.months = (d.months || []).map(m => ({ income: [], expenses: [], ...m }));
+  }
+  d.version = CURRENT_VERSION;
+  return d;
+}
+function fmt(n, compact) {
+  if (n === undefined || n === null) return "0.00";
+  const abs = Math.abs(n);
+  if (compact && abs >= 1000000) return (n/1000000).toFixed(1)+"M";
+  if (compact && abs >= 1000) return (n/1000).toFixed(1)+"K";
+  return new Intl.NumberFormat("ar-SA",{minimumFractionDigits:2,maximumFractionDigits:2}).format(n);
+}
+function monthKey(y,m) { return y+"-"+String(m).padStart(2,"0"); }
+function nowYM() { const d=new Date(); return {year:d.getFullYear(),month:d.getMonth()+1}; }
+
+const MN_AR=["يناير","فبراير","مارس","أبريل","مايو","يونيو","يوليو","أغسطس","سبتمبر","أكتوبر","نوفمبر","ديسمبر"];
+const MN_EN=["January","February","March","April","May","June","July","August","September","October","November","December"];
+const INCOME_CATS=[
+  {id:"salary",icon:"💼",ar:"راتب",en:"Salary"},
+  {id:"bonus",icon:"🎯",ar:"مكافأة",en:"Bonus"},
+  {id:"freelance",icon:"💻",ar:"عمل حر",en:"Freelance"},
+  {id:"sales",icon:"🛍️",ar:"مبيعات",en:"Sales"},
+  {id:"investment",icon:"📈",ar:"استثمار",en:"Investment"},
+  {id:"other",icon:"💰",ar:"أخرى",en:"Other"},
+];
+const EXPENSE_CATS=[
+  {id:"food",icon:"🍔",ar:"مطاعم",en:"Dining",color:"#EF4444"},
+  {id:"transport",icon:"🚗",ar:"تنقل",en:"Transport",color:"#3B82F6"},
+  {id:"shopping",icon:"🛒",ar:"تسوق",en:"Shopping",color:"#8B5CF6"},
+  {id:"bills",icon:"⚡",ar:"فواتير",en:"Bills",color:"#F59E0B"},
+  {id:"health",icon:"💊",ar:"صحة",en:"Health",color:"#EC4899"},
+  {id:"entertainment",icon:"🎮",ar:"ترفيه",en:"Fun",color:"#06B6D4"},
+  {id:"education",icon:"📚",ar:"تعليم",en:"Education",color:"#F97316"},
+  {id:"subscriptions",icon:"📱",ar:"اشتراكات",en:"Subscriptions",color:"#22C55E"},
+  {id:"other",icon:"📦",ar:"أخرى",en:"Other",color:"#64748B"},
+];
+const PRIORITY=[
+  {id:"high",ar:"عالية",en:"High",color:"#EF4444"},
+  {id:"medium",ar:"متوسطة",en:"Medium",color:"#F59E0B"},
+  {id:"low",ar:"منخفضة",en:"Low",color:"#22C55E"},
+];
+
+function calcMonth(m) {
+  const income=(m.income||[]).reduce((s,x)=>s+x.amount,0);
+  const expenses=(m.expenses||[]).reduce((s,x)=>s+x.amount,0);
+  return {income,expenses,surplus:income-expenses};
+}
+function calcDailyLimit(cur,savings,goals) {
+  const today=new Date();
+  const dim=new Date(today.getFullYear(),today.getMonth()+1,0).getDate();
+  const daysLeft=dim-today.getDate()+1;
+  if(daysLeft<=0) return 0;
+  const {income,expenses}=calcMonth(cur);
+  const fixed=savings.fixedGoal||0;
+  let gn=0;
+  goals.filter(g=>!g.completed).forEach(g=>{
+    const rem=g.target-g.collected;
+    if(rem<=0) return;
+    const d=new Date(g.deadline);
+    const ml=Math.max(1,(d.getFullYear()-today.getFullYear())*12+(d.getMonth()-today.getMonth())+1);
+    gn+=(rem/ml)*(g.priority==="high"?1:g.priority==="medium"?0.7:0.4);
+  });
+  return Math.max(0,(income-expenses-fixed-gn)/daysLeft);
+}
+function distributeToGoals(surplus,fixedGoal,goals) {
+  const fixedTaken=Math.min(surplus,fixedGoal||0);
+  let rem=surplus-fixedTaken;
+  const active=goals.filter(g=>!g.completed&&g.target-g.collected>0);
+  const ord={high:0,medium:1,low:2};
+  active.sort((a,b)=>ord[a.priority]-ord[b.priority]||new Date(a.deadline)-new Date(b.deadline));
+  const distributions=[];
+  active.forEach(g=>{
+    const give=Math.min(rem,g.target-g.collected);
+    distributions.push({id:g.id,amount:give});
+    rem-=give;
+  });
+  goals.filter(g=>!active.find(a=>a.id===g.id)).forEach(g=>distributions.push({id:g.id,amount:0}));
+  return {fixedTaken,distributions,leftover:rem};
+}
+function defaultState() {
+  const s={version:CURRENT_VERSION,months:[],savings:{total:0,fixedGoal:0},goals:[],settings:{name:"المستخدم"}};
+  const {year,month}=nowYM();
+  s.months.push({id:monthKey(year,month),year,month,status:"open",income:[],expenses:[],createdAt:new Date().toISOString()});
+  return s;
+}
+
+// ─── UI ATOMS ─────────────────────────────────────────────────────────────────
+function Card({children,style,glow,onClick}) {
+  const s = Object.assign({background:C.card,borderRadius:20,border:"1px solid "+C.border,position:"relative",overflow:"hidden",cursor:onClick?"pointer":"default",boxShadow:glow?"0 0 28px "+glow+"18,0 4px 16px rgba(0,0,0,0.3)":"0 2px 12px rgba(0,0,0,0.25)"},style||{});
+  return (
+    <div onClick={onClick} style={s}>
+      {glow && <div style={{position:"absolute",top:-50,right:-30,width:160,height:160,background:"radial-gradient(circle,"+glow+"15 0%,transparent 70%)",pointerEvents:"none"}}/>}
+      {children}
+    </div>
+  );
+}
+function Pill({color,children}) {
+  return <span style={{background:color+"20",border:"1px solid "+color+"40",borderRadius:999,padding:"3px 10px",fontSize:11,color,fontWeight:700}}>{children}</span>;
+}
+function Bar({pct,color,h}) {
+  const hh = h||6;
+  const [w,setW] = useState(0);
+  useEffect(()=>{ const t=setTimeout(()=>setW(Math.min(pct,100)),80); return ()=>clearTimeout(t); },[pct]);
+  return (
+    <div style={{height:hh,background:"rgba(255,255,255,0.07)",borderRadius:999,overflow:"hidden"}}>
+      <div style={{height:"100%",width:w+"%",background:"linear-gradient(90deg,"+color+","+color+"88)",borderRadius:999,transition:"width 1.1s cubic-bezier(0.4,0,0.2,1)",boxShadow:"0 0 6px "+color+"50"}}/>
+    </div>
+  );
+}
+function AnimNum({value}) {
+  const [v,setV] = useState(0);
+  useEffect(()=>{
+    let s=null;
+    const step=ts=>{ if(!s) s=ts; const p=Math.min((ts-s)/900,1); setV(value*(1-Math.pow(1-p,3))); if(p<1) requestAnimationFrame(step); };
+    requestAnimationFrame(step);
+  },[value]);
+  return React.createElement(React.Fragment,null,fmt(v));
+}
+function Sheet({show,onClose,title,children}) {
+  if(!show) return null;
+  return (
+    <div style={{position:"fixed",inset:0,zIndex:300,background:"rgba(0,0,0,0.78)",display:"flex",alignItems:"flex-end"}} onClick={e=>e.target===e.currentTarget&&onClose()}>
+      <div style={{width:"100%",background:"#090E16",borderRadius:"24px 24px 0 0",maxHeight:"93vh",overflowY:"auto",border:"1px solid "+C.border,animation:"su .3s cubic-bezier(0.4,0,0.2,1)"}}>
+        <div style={{padding:"14px 20px 6px",position:"sticky",top:0,background:"#090E16",zIndex:1}}>
+          <div style={{width:38,height:4,background:"rgba(255,255,255,0.13)",borderRadius:999,margin:"0 auto 14px"}}/>
+          {title && <h3 style={{color:C.t1,fontSize:17,fontWeight:700}}>{title}</h3>}
+        </div>
+        <div style={{padding:"6px 20px 52px"}}>{children}</div>
+      </div>
+    </div>
+  );
+}
+function NumPad({onChange}) {
+  const h=n=>onChange(p=>{
+    if(n==="."&&p.includes(".")) return p;
+    if(p==="0"&&n!==".") return n;
+    if(p.includes(".")&&p.split(".")[1]&&p.split(".")[1].length>=2) return p;
+    if(p.length>10) return p;
+    return p+n;
+  });
+  const del=()=>onChange(p=>p.length>1?p.slice(0,-1):"0");
+  const keys=["1","2","3","4","5","6","7","8","9",".","0","⌫"];
+  return (
+    <div style={{display:"grid",gridTemplateColumns:"repeat(3,1fr)",gap:8}}>
+      {keys.map(n=>(
+        <button key={n} onClick={()=>n==="⌫"?del():h(n)}
+          onPointerDown={e=>{e.currentTarget.style.transform="scale(0.91)";}}
+          onPointerUp={e=>{e.currentTarget.style.transform="scale(1)";}}
+          style={{background:n==="⌫"?"rgba(239,68,68,0.1)":C.card,border:"1px solid "+(n==="⌫"?"rgba(239,68,68,0.25)":C.border),borderRadius:14,padding:"16px",fontSize:20,fontWeight:600,color:n==="⌫"?C.red:C.t1,cursor:"pointer",fontFamily:"monospace",transition:"transform .1s"}}
+        >{n}</button>
+      ))}
+    </div>
+  );
+}
+function Nav({active,onChange,lang}) {
+  const items=[
+    {id:"home",icon:"🏠",ar:"الرئيسية",en:"Home"},
+    {id:"history",icon:"📅",ar:"الأشهر",en:"Months"},
+    {id:"add",icon:"+",special:true},
+    {id:"goals",icon:"🎯",ar:"الأهداف",en:"Goals"},
+    {id:"settings",icon:"⚙️",ar:"الإعدادات",en:"Settings"},
+  ];
+  return (
+    <div style={{position:"fixed",bottom:0,left:0,right:0,zIndex:100,background:"rgba(7,10,15,0.97)",backdropFilter:"blur(24px)",borderTop:"1px solid "+C.border,display:"flex",alignItems:"center",justifyContent:"space-around",padding:"10px 4px 28px"}}>
+      {items.map(item=>{
+        const isA=active===item.id;
+        if(item.special) return (
+          <button key="add" onClick={()=>onChange("add")}
+            onPointerDown={e=>{e.currentTarget.style.transform="scale(0.87)";}}
+            onPointerUp={e=>{e.currentTarget.style.transform="scale(1)";}}
+            style={{width:52,height:52,borderRadius:"50%",background:"linear-gradient(135deg,"+C.blue+","+C.purple+")",border:"none",fontSize:26,color:"#fff",cursor:"pointer",display:"flex",alignItems:"center",justifyContent:"center",boxShadow:"0 4px 20px rgba(59,130,246,0.4)",transition:"transform .15s"}}>+</button>
+        );
+        return (
+          <button key={item.id} onClick={()=>onChange(item.id)} style={{background:"none",border:"none",cursor:"pointer",display:"flex",flexDirection:"column",alignItems:"center",gap:3,padding:"4px 10px"}}>
+            <span style={{fontSize:20,opacity:isA?1:0.42}}>{item.icon}</span>
+            <span style={{fontSize:10,fontWeight:isA?700:400,color:isA?C.blue:C.t3}}>{lang==="ar"?item.ar:item.en}</span>
+            {isA && <div style={{width:4,height:4,borderRadius:"50%",background:C.blue,marginTop:-2}}/>}
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
+// ─── HOME ─────────────────────────────────────────────────────────────────────
+function Home({state,onClose,lang}) {
+  const {months,savings,goals} = state;
+  const cur = months.find(m=>m.status==="open");
+  const {income,expenses,surplus} = cur ? calcMonth(cur) : {income:0,expenses:0,surplus:0};
+  const daily = cur ? calcDailyLimit(cur,savings,goals) : 0;
+  const today = new Date();
+  const dim = new Date(today.getFullYear(),today.getMonth()+1,0).getDate();
+  const spentPct = income>0?(expenses/income)*100:0;
+  const todayExp = cur ? (cur.expenses||[]).filter(e=>new Date(e.date).toDateString()===today.toDateString()).reduce((s,x)=>s+x.amount,0) : 0;
+  const h = today.getHours();
+  const greet = lang==="ar" ? (h<12?"صباح الخير":h<17?"مساء الخير":"مساء النور") : (h<12?"Good morning":h<17?"Good afternoon":"Good evening");
+  const ml = cur ? (lang==="ar"?MN_AR[cur.month-1]:MN_EN[cur.month-1])+" "+cur.year : "";
+  const allTx = cur ? [...(cur.income||[]).map(x=>({...x,tp:"income"})),...(cur.expenses||[]).map(x=>({...x,tp:"expense"}))].sort((a,b)=>new Date(b.date)-new Date(a.date)).slice(0,5) : [];
+
+  return (
+    <div style={{display:"flex",flexDirection:"column",gap:14}}>
+      <div>
+        <p style={{color:C.t3,fontSize:13}}>{greet}</p>
+        <h1 style={{fontSize:22,fontWeight:800,color:C.t1,margin:"2px 0 0"}}>{state.settings.name} 👋</h1>
+        <p style={{color:C.t3,fontSize:12,marginTop:2}}>{today.toLocaleDateString(lang==="ar"?"ar-SA":"en-US",{weekday:"long",month:"long",day:"numeric"})}</p>
+      </div>
+
+      <Card glow={C.blue} style={{padding:"20px"}}>
+        <p style={{color:C.t3,fontSize:11,marginBottom:4}}>{lang==="ar"?"إجمالي الادخار المتراكم":"Total Accumulated Savings"}</p>
+        <div style={{fontSize:34,fontWeight:800,color:C.t1,fontFamily:"monospace",letterSpacing:-1}}>
+          <AnimNum value={savings.total}/><span style={{fontSize:15,color:C.t3,fontWeight:400}}> SAR</span>
+        </div>
+        {savings.fixedGoal>0 && <p style={{color:C.t2,fontSize:12,marginTop:6}}>🎯 {lang==="ar"?"هدف شهري: ":"Monthly goal: "}{fmt(savings.fixedGoal,true)} SAR</p>}
+      </Card>
+
+      {cur ? (
+        <Card glow={C.purple} style={{padding:"18px"}}>
+          <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:14}}>
+            <div>
+              <p style={{color:C.t3,fontSize:11}}>{lang==="ar"?"الشهر الحالي":"Current Month"}</p>
+              <h2 style={{color:C.t1,fontSize:16,fontWeight:700,margin:"2px 0 0"}}>{ml}</h2>
+            </div>
+            <Pill color={C.green}>{lang==="ar"?"مفتوح":"Open"}</Pill>
+          </div>
+          <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:8,marginBottom:14}}>
+            {[{l:lang==="ar"?"الدخل":"Income",v:income,c:C.green},{l:lang==="ar"?"المصروف":"Expenses",v:expenses,c:C.red}].map((s,i)=>(
+              <div key={i} style={{background:"rgba(255,255,255,0.04)",borderRadius:12,padding:"11px",border:"1px solid "+C.border}}>
+                <p style={{color:C.t3,fontSize:10,marginBottom:3}}>{s.l}</p>
+                <p style={{color:s.c,fontSize:15,fontWeight:700,fontFamily:"monospace"}}>{fmt(s.v,true)}</p>
+              </div>
+            ))}
+          </div>
+          <div style={{marginBottom:12}}>
+            <div style={{display:"flex",justifyContent:"space-between",marginBottom:5}}>
+              <span style={{color:C.t3,fontSize:11}}>{lang==="ar"?"نسبة الصرف":"Spent"}</span>
+              <span style={{color:C.t2,fontSize:11}}>{spentPct.toFixed(1)}%</span>
+            </div>
+            <Bar pct={spentPct} color={spentPct>85?C.red:spentPct>60?C.amber:C.blue}/>
+          </div>
+          <div style={{background:surplus>=0?"rgba(34,197,94,0.07)":"rgba(239,68,68,0.07)",border:"1px solid "+(surplus>=0?"rgba(34,197,94,0.2)":"rgba(239,68,68,0.2)"),borderRadius:12,padding:"10px 14px",display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:12}}>
+            <span style={{color:C.t2,fontSize:13}}>{lang==="ar"?"الفائض المتوقع":"Expected Surplus"}</span>
+            <span style={{color:surplus>=0?C.green:C.red,fontWeight:700,fontSize:14,fontFamily:"monospace"}}>{surplus>=0?"+":""}{fmt(surplus)} SAR</span>
+          </div>
+          <button onClick={onClose} style={{width:"100%",background:"rgba(59,130,246,0.1)",border:"1px solid rgba(59,130,246,0.3)",borderRadius:14,padding:"13px",color:C.blue,fontSize:14,fontWeight:700,cursor:"pointer"}}>
+            🔒 {lang==="ar"?"إغلاق الشهر وفتح الجديد":"Close Month & Start New"}
+          </button>
+        </Card>
+      ) : (
+        <Card style={{padding:20,textAlign:"center"}}><p style={{color:C.t3}}>{lang==="ar"?"لا يوجد شهر مفتوح":"No open month"}</p></Card>
+      )}
+
+      {cur && daily>0 && (
+        <Card style={{padding:"16px 20px"}} glow={todayExp>daily?C.red:C.amber}>
+          <div style={{display:"flex",justifyContent:"space-between",alignItems:"center"}}>
+            <div>
+              <p style={{color:C.t3,fontSize:11,marginBottom:3}}>{lang==="ar"?"الحد اليومي المقترح":"Suggested Daily Limit"}</p>
+              <p style={{color:todayExp>daily?C.red:C.amber,fontSize:22,fontWeight:800,fontFamily:"monospace"}}>{fmt(daily)} SAR</p>
+            </div>
+            <div style={{textAlign:"left"}}>
+              <p style={{color:C.t3,fontSize:11,marginBottom:2}}>{lang==="ar"?"صرفت اليوم":"Today"}</p>
+              <p style={{color:todayExp>daily?C.red:C.t2,fontSize:14,fontWeight:700,fontFamily:"monospace"}}>{fmt(todayExp,true)}</p>
+            </div>
+          </div>
+          {todayExp>daily && <p style={{color:C.red,fontSize:12,marginTop:8}}>⚠️ {lang==="ar"?"تجاوزت بـ ":"Over by "}{fmt(todayExp-daily,true)} SAR</p>}
+          <div style={{marginTop:10}}>
+            <div style={{display:"flex",justifyContent:"space-between",marginBottom:4}}>
+              <span style={{color:C.t3,fontSize:11}}>{lang==="ar"?"اليوم":"Day"} {today.getDate()} / {dim}</span>
+            </div>
+            <Bar pct={(today.getDate()/dim)*100} color={C.t3} h={4}/>
+          </div>
+        </Card>
+      )}
+
+      {allTx.length>0 && (
+        <div>
+          <p style={{color:C.t2,fontSize:14,fontWeight:700,marginBottom:10}}>{lang==="ar"?"آخر المعاملات":"Recent"}</p>
+          <div style={{display:"flex",flexDirection:"column",gap:7}}>
+            {allTx.map((tx,i)=>{
+              const cat=tx.tp==="income"?INCOME_CATS.find(c=>c.id===tx.category):EXPENSE_CATS.find(c=>c.id===tx.category);
+              return (
+                <div key={i} style={{background:C.card,borderRadius:14,padding:"12px 14px",display:"flex",alignItems:"center",gap:10,border:"1px solid "+C.border}}>
+                  <div style={{width:38,height:38,borderRadius:11,fontSize:17,display:"flex",alignItems:"center",justifyContent:"center",background:tx.tp==="income"?"rgba(34,197,94,0.1)":"rgba(255,255,255,0.05)",border:"1px solid "+(tx.tp==="income"?"rgba(34,197,94,0.2)":C.border),flexShrink:0}}>{cat?cat.icon:"💸"}</div>
+                  <div style={{flex:1,minWidth:0}}>
+                    <p style={{color:C.t1,fontSize:13,fontWeight:600,margin:0,overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap"}}>{tx.note||(lang==="ar"?cat&&cat.ar:cat&&cat.en)}</p>
+                    <p style={{color:C.t3,fontSize:11,margin:"2px 0 0"}}>{new Date(tx.date).toLocaleDateString(lang==="ar"?"ar-SA":"en-US",{month:"short",day:"numeric"})}</p>
+                  </div>
+                  <span style={{color:tx.tp==="income"?C.green:C.red,fontWeight:700,fontSize:13,fontFamily:"monospace",flexShrink:0}}>{tx.tp==="income"?"+":"-"}{fmt(tx.amount,true)}</span>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+// ─── ADD ──────────────────────────────────────────────────────────────────────
+function AddTx({state,dispatch,lang,onDone}) {
+  const [type,setType] = useState("expense");
+  const [amount,setAmount] = useState("0");
+  const [cat,setCat] = useState("");
+  const [note,setNote] = useState("");
+  const [date,setDate] = useState(new Date().toISOString().split("T")[0]);
+  const cur = state.months.find(m=>m.status==="open");
+  const cats = type==="income" ? INCOME_CATS : EXPENSE_CATS;
+  const ready = parseFloat(amount)>0 && cat && cur;
+
+  const submit = () => {
+    const v = parseFloat(amount);
+    if(!v||v<=0||!cat||!cur) return;
+    dispatch({type:"ADD_TX",payload:{txType:type,amount:v,category:cat,note,date}});
+    setAmount("0"); setCat(""); setNote(""); onDone();
+  };
+
+  const displayAmt = parseFloat(amount).toLocaleString("ar-SA",{
+    minimumFractionDigits: amount.includes(".") ? (amount.split(".")[1]?amount.split(".")[1].length:0) : 0,
+    maximumFractionDigits: 2
+  });
+
+  return (
+    <div>
+      <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:8,marginBottom:18}}>
+        {[{id:"expense",ar:"مصروف",en:"Expense",c:C.red},{id:"income",ar:"دخل",en:"Income",c:C.green}].map(t=>(
+          <button key={t.id} onClick={()=>{setType(t.id);setCat("");}} style={{background:type===t.id?t.c+"20":C.card,border:"1px solid "+(type===t.id?t.c:C.border),borderRadius:14,padding:"13px",fontSize:15,fontWeight:700,color:type===t.id?t.c:C.t3,cursor:"pointer"}}>
+            {lang==="ar"?t.ar:t.en}
+          </button>
+        ))}
+      </div>
+      <div style={{textAlign:"center",marginBottom:18}}>
+        <div style={{fontSize:46,fontWeight:800,fontFamily:"monospace",color:type==="expense"?C.red:C.green,letterSpacing:-2}}>
+          {displayAmt}<span style={{fontSize:17,color:C.t3,fontWeight:400}}> SAR</span>
+        </div>
+      </div>
+      <div style={{marginBottom:18}}><NumPad onChange={setAmount}/></div>
+      <p style={{color:C.t3,fontSize:12,marginBottom:8}}>{lang==="ar"?"التصنيف":"Category"}</p>
+      <div style={{display:"grid",gridTemplateColumns:"repeat(3,1fr)",gap:7,marginBottom:14}}>
+        {cats.map(c=>(
+          <button key={c.id} onClick={()=>setCat(c.id)} style={{background:cat===c.id?(c.color||C.blue)+"20":C.card,border:"1px solid "+(cat===c.id?(c.color||C.blue):C.border),borderRadius:13,padding:"10px 5px",cursor:"pointer",display:"flex",flexDirection:"column",alignItems:"center",gap:3,transform:cat===c.id?"scale(1.04)":"scale(1)",transition:"all .15s"}}>
+            <span style={{fontSize:20}}>{c.icon}</span>
+            <span style={{color:cat===c.id?(c.color||C.blue):C.t3,fontSize:10,fontWeight:600}}>{lang==="ar"?c.ar:c.en}</span>
+          </button>
+        ))}
+      </div>
+      <input value={note} onChange={e=>setNote(e.target.value)} placeholder={lang==="ar"?"ملاحظة (اختياري)":"Note (optional)"} style={{width:"100%",background:C.card,border:"1px solid "+C.border,borderRadius:13,padding:"12px 14px",color:C.t1,fontSize:14,marginBottom:8,outline:"none",fontFamily:"inherit",boxSizing:"border-box"}}/>
+      <input type="date" value={date} onChange={e=>setDate(e.target.value)} style={{width:"100%",background:C.card,border:"1px solid "+C.border,borderRadius:13,padding:"12px 14px",color:C.t2,fontSize:14,marginBottom:18,outline:"none",colorScheme:"dark",fontFamily:"monospace",boxSizing:"border-box"}}/>
+      {!cur && <p style={{color:C.red,fontSize:12,textAlign:"center",marginBottom:10}}>⚠️ {lang==="ar"?"لا يوجد شهر مفتوح":"No open month"}</p>}
+      <button onClick={submit} disabled={!ready} style={{width:"100%",background:ready?"linear-gradient(135deg,"+(type==="expense"?C.red+",#DC2626":C.green+",#16A34A")+")":"rgba(255,255,255,0.07)",border:"none",borderRadius:16,padding:"16px",fontSize:16,fontWeight:700,color:ready?"#fff":C.t3,cursor:ready?"pointer":"not-allowed"}}>
+        {lang==="ar"?"إضافة "+(type==="expense"?"مصروف":"دخل"):"Add "+(type==="expense"?"Expense":"Income")}
+      </button>
+    </div>
+  );
+}
+
+// ─── HISTORY ─────────────────────────────────────────────────────────────────
+function History({state,lang}) {
+  const [sel,setSel] = useState(null);
+  const open = state.months.find(m=>m.status==="open");
+  const closed = state.months.filter(m=>m.status==="closed").slice().reverse();
+
+  const Detail = ({m}) => {
+    const {income,expenses,surplus} = calcMonth(m);
+    const label = (lang==="ar"?MN_AR[m.month-1]:MN_EN[m.month-1])+" "+m.year;
+    const all = [...(m.income||[]).map(x=>({...x,tp:"income"})),...(m.expenses||[]).map(x=>({...x,tp:"expense"}))].sort((a,b)=>new Date(b.date)-new Date(a.date));
+    const catT = {};
+    (m.expenses||[]).forEach(e=>{ catT[e.category]=(catT[e.category]||0)+e.amount; });
+    return (
+      <Sheet show={true} onClose={()=>setSel(null)} title={label}>
+        <div style={{display:"grid",gridTemplateColumns:"1fr 1fr 1fr",gap:8,marginBottom:18}}>
+          {[{l:lang==="ar"?"الدخل":"Income",v:income,c:C.green},{l:lang==="ar"?"المصروف":"Expenses",v:expenses,c:C.red},{l:lang==="ar"?"الفائض":"Surplus",v:surplus,c:surplus>=0?C.green:C.red}].map((s,i)=>(
+            <div key={i} style={{background:C.cardHigh,borderRadius:13,padding:"11px 8px",textAlign:"center",border:"1px solid "+C.border}}>
+              <p style={{color:C.t3,fontSize:10,marginBottom:3}}>{s.l}</p>
+              <p style={{color:s.c,fontSize:13,fontWeight:700,fontFamily:"monospace"}}>{fmt(s.v,true)}</p>
+            </div>
+          ))}
+        </div>
+        {Object.keys(catT).length>0 && (
+          <div style={{marginBottom:18}}>
+            <p style={{color:C.t2,fontSize:13,fontWeight:700,marginBottom:10}}>{lang==="ar"?"تفصيل المصروفات":"Breakdown"}</p>
+            {Object.entries(catT).sort((a,b)=>b[1]-a[1]).map(([id,total])=>{
+              const c=EXPENSE_CATS.find(x=>x.id===id);
+              return (
+                <div key={id} style={{marginBottom:9}}>
+                  <div style={{display:"flex",justifyContent:"space-between",marginBottom:4}}>
+                    <span style={{color:C.t2,fontSize:13}}>{c&&c.icon} {lang==="ar"?c&&c.ar:c&&c.en}</span>
+                    <span style={{color:C.t1,fontSize:13,fontWeight:600}}>{fmt(total,true)}</span>
+                  </div>
+                  <div style={{height:5,background:"rgba(255,255,255,0.07)",borderRadius:999}}>
+                    <div style={{height:"100%",width:(expenses>0?(total/expenses)*100:0)+"%",background:c&&c.color||C.blue,borderRadius:999}}/>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
+        <p style={{color:C.t2,fontSize:13,fontWeight:700,marginBottom:10}}>{lang==="ar"?"المعاملات":"Transactions"} ({all.length})</p>
+        <div style={{display:"flex",flexDirection:"column",gap:7}}>
+          {all.map((tx,i)=>{
+            const cat=tx.tp==="income"?INCOME_CATS.find(c=>c.id===tx.category):EXPENSE_CATS.find(c=>c.id===tx.category);
+            return (
+              <div key={i} style={{background:C.cardHigh,borderRadius:12,padding:"11px 13px",display:"flex",alignItems:"center",gap:9,border:"1px solid "+C.border}}>
+                <span style={{fontSize:18,flexShrink:0}}>{cat?cat.icon:"💸"}</span>
+                <div style={{flex:1,minWidth:0}}>
+                  <p style={{color:C.t1,fontSize:13,fontWeight:600,margin:0}}>{tx.note||(lang==="ar"?cat&&cat.ar:cat&&cat.en)}</p>
+                  <p style={{color:C.t3,fontSize:11,margin:"2px 0 0"}}>{new Date(tx.date).toLocaleDateString(lang==="ar"?"ar-SA":"en-US",{month:"short",day:"numeric"})}</p>
+                </div>
+                <span style={{color:tx.tp==="income"?C.green:C.red,fontWeight:700,fontSize:13,fontFamily:"monospace"}}>{tx.tp==="income"?"+":"-"}{fmt(tx.amount,true)}</span>
+              </div>
+            );
+          })}
+          {all.length===0 && <p style={{color:C.t3,textAlign:"center",padding:"20px 0"}}>{lang==="ar"?"لا توجد معاملات":"No transactions"}</p>}
+        </div>
+      </Sheet>
+    );
+  };
+
+  return (
+    <div>
+      <h2 style={{color:C.t1,fontSize:20,fontWeight:800,marginBottom:14}}>{lang==="ar"?"سجل الأشهر":"Month History"}</h2>
+      {open && (
+        <div style={{marginBottom:14}}>
+          <p style={{color:C.t3,fontSize:12,marginBottom:7}}>{lang==="ar"?"الشهر الحالي":"Current"}</p>
+          <Card style={{padding:"15px"}} onClick={()=>setSel(open)}>
+            <div style={{display:"flex",justifyContent:"space-between",alignItems:"center"}}>
+              <div>
+                <p style={{color:C.t1,fontSize:15,fontWeight:700}}>{MN_AR[open.month-1]} {open.year}</p>
+                <p style={{color:C.t3,fontSize:12,marginTop:2}}>{(open.income||[]).length+(open.expenses||[]).length} {lang==="ar"?"معاملة":"tx"}</p>
+              </div>
+              <div style={{display:"flex",flexDirection:"column",alignItems:"flex-end",gap:4}}>
+                <Pill color={C.green}>{lang==="ar"?"مفتوح":"Open"}</Pill>
+                <span style={{color:C.t2,fontSize:13,fontFamily:"monospace"}}>{fmt(calcMonth(open).surplus,true)} SAR</span>
+              </div>
+            </div>
+          </Card>
+        </div>
+      )}
+      {closed.length>0 && (
+        <div>
+          <p style={{color:C.t3,fontSize:12,marginBottom:7}}>{lang==="ar"?"الأشهر المغلقة":"Closed"}</p>
+          <div style={{display:"flex",flexDirection:"column",gap:9}}>
+            {closed.map(m=>{
+              const {income,expenses,surplus}=calcMonth(m);
+              return (
+                <Card key={m.id} style={{padding:"15px"}} onClick={()=>setSel(m)}>
+                  <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:10}}>
+                    <p style={{color:C.t1,fontSize:15,fontWeight:700}}>{lang==="ar"?MN_AR[m.month-1]:MN_EN[m.month-1]} {m.year}</p>
+                    <Pill color={C.t3}>{lang==="ar"?"مغلق":"Closed"}</Pill>
+                  </div>
+                  <div style={{display:"grid",gridTemplateColumns:"1fr 1fr 1fr",gap:7}}>
+                    {[{l:"↑",v:income,c:C.green},{l:"↓",v:expenses,c:C.red},{l:"=",v:surplus,c:surplus>=0?C.green:C.red}].map((s,i)=>(
+                      <div key={i} style={{textAlign:"center"}}>
+                        <p style={{color:C.t3,fontSize:10}}>{s.l}</p>
+                        <p style={{color:s.c,fontSize:12,fontWeight:700,fontFamily:"monospace"}}>{fmt(s.v,true)}</p>
+                      </div>
+                    ))}
+                  </div>
+                </Card>
+              );
+            })}
+          </div>
+        </div>
+      )}
+      {!open && closed.length===0 && <p style={{color:C.t3,textAlign:"center",padding:"40px 0"}}>{lang==="ar"?"لا يوجد سجل بعد":"No history yet"}</p>}
+      {sel && <Detail m={sel}/>}
+    </div>
+  );
+}
+
+// ─── GOALS ────────────────────────────────────────────────────────────────────
+function Goals({state,dispatch,lang}) {
+  const [showAdd,setShowAdd] = useState(false);
+  const [name,setName] = useState("");
+  const [target,setTarget] = useState("0");
+  const [deadline,setDeadline] = useState("");
+  const [pri,setPri] = useState("medium");
+  const active = state.goals.filter(g=>!g.completed);
+  const done = state.goals.filter(g=>g.completed);
+  const today = new Date();
+  const ml = d => { const dd=new Date(d); return Math.max(0,(dd.getFullYear()-today.getFullYear())*12+(dd.getMonth()-today.getMonth())); };
+  const addGoal = () => {
+    if(!name||parseFloat(target)<=0||!deadline) return;
+    dispatch({type:"ADD_GOAL",payload:{name,target:parseFloat(target),deadline,priority:pri}});
+    setName(""); setTarget("0"); setDeadline(""); setPri("medium"); setShowAdd(false);
+  };
+
+  return (
+    <div>
+      <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:14}}>
+        <h2 style={{color:C.t1,fontSize:20,fontWeight:800}}>{lang==="ar"?"الأهداف":"Goals"}</h2>
+        <button onClick={()=>setShowAdd(true)} style={{background:"linear-gradient(135deg,"+C.blue+","+C.purple+")",border:"none",borderRadius:20,padding:"8px 16px",color:"#fff",fontSize:13,fontWeight:700,cursor:"pointer"}}>+ {lang==="ar"?"هدف":"Goal"}</button>
+      </div>
+
+      <Card style={{padding:"15px 18px",marginBottom:14}} glow={C.cyan}>
+        <div style={{display:"flex",justifyContent:"space-between",alignItems:"center"}}>
+          <div>
+            <p style={{color:C.t3,fontSize:11,marginBottom:3}}>{lang==="ar"?"هدف الادخار الثابت / شهر":"Fixed Monthly Savings"}</p>
+            <p style={{color:C.cyan,fontSize:22,fontWeight:800,fontFamily:"monospace"}}>{fmt(state.savings.fixedGoal)} SAR</p>
+          </div>
+          <button onClick={()=>{ const v=prompt(lang==="ar"?"هدف الادخار الشهري (SAR):":"Monthly savings goal (SAR):"); const n=parseFloat(v); if(!isNaN(n)&&n>=0) dispatch({type:"SET_FIXED",payload:n}); }} style={{background:"rgba(6,182,212,0.12)",border:"1px solid rgba(6,182,212,0.3)",borderRadius:12,padding:"8px 14px",color:C.cyan,fontSize:13,fontWeight:600,cursor:"pointer"}}>
+            {lang==="ar"?"تعديل":"Edit"}
+          </button>
+        </div>
+      </Card>
+
+      {active.map(g=>{
+        const pct=(g.collected/g.target)*100;
+        const rem=g.target-g.collected;
+        const months=ml(g.deadline);
+        const monthly=months>0?rem/months:rem;
+        const p=PRIORITY.find(x=>x.id===g.priority);
+        return (
+          <Card key={g.id} style={{padding:"16px",marginBottom:12}} glow={p&&p.color}>
+            <div style={{display:"flex",justifyContent:"space-between",alignItems:"flex-start",marginBottom:12}}>
+              <div style={{flex:1}}>
+                <div style={{display:"flex",alignItems:"center",gap:8,marginBottom:3}}>
+                  <p style={{color:C.t1,fontSize:15,fontWeight:700}}>{g.name}</p>
+                  <Pill color={p?p.color:C.blue}>{lang==="ar"?p&&p.ar:p&&p.en}</Pill>
+                </div>
+                <p style={{color:C.t3,fontSize:12}}>📅 {months>0?months+" "+(lang==="ar"?"أشهر":"months"):(lang==="ar"?"هذا الشهر":"This month")}</p>
+              </div>
+              <button onClick={()=>dispatch({type:"DEL_GOAL",payload:g.id})} style={{background:"none",border:"none",color:C.t3,cursor:"pointer",fontSize:20,padding:"0 0 0 8px"}}>×</button>
+            </div>
+            <Bar pct={pct} color={p?p.color:C.blue} h={8}/>
+            <div style={{display:"flex",justifyContent:"space-between",marginTop:9}}>
+              <span style={{color:p?p.color:C.blue,fontSize:13,fontWeight:700}}>{fmt(g.collected,true)}</span>
+              <span style={{color:C.t3,fontSize:13}}>{fmt(g.target,true)} SAR</span>
+            </div>
+            <div style={{marginTop:10,background:"rgba(255,255,255,0.04)",borderRadius:10,padding:"8px 12px",display:"flex",justifyContent:"space-between"}}>
+              <span style={{color:C.t3,fontSize:12}}>{lang==="ar"?"المطلوب شهرياً":"Monthly needed"}</span>
+              <span style={{color:C.t1,fontSize:13,fontWeight:700,fontFamily:"monospace"}}>{fmt(monthly,true)} SAR</span>
+            </div>
+            {pct>=100 && (
+              <button onClick={()=>dispatch({type:"DONE_GOAL",payload:g.id})} style={{width:"100%",marginTop:10,background:"linear-gradient(135deg,"+C.green+",#16A34A)",border:"none",borderRadius:12,padding:"11px",color:"#fff",fontSize:14,fontWeight:700,cursor:"pointer"}}>
+                🎉 {lang==="ar"?"تحديد كمكتمل":"Mark Complete"}
+              </button>
+            )}
+          </Card>
+        );
+      })}
+
+      {active.length===0 && <div style={{textAlign:"center",padding:"30px 0",color:C.t3}}><p style={{fontSize:40,marginBottom:8}}>🎯</p><p>{lang==="ar"?"لا يوجد أهداف بعد":"No goals yet"}</p></div>}
+
+      {done.length>0 && (
+        <div style={{marginTop:14}}>
+          <p style={{color:C.t3,fontSize:12,marginBottom:7}}>{lang==="ar"?"مكتملة":"Completed"}</p>
+          {done.map(g=>(
+            <div key={g.id} style={{background:"rgba(34,197,94,0.06)",border:"1px solid rgba(34,197,94,0.2)",borderRadius:13,padding:"12px 15px",marginBottom:7,display:"flex",justifyContent:"space-between"}}>
+              <span style={{color:C.t2,fontSize:14}}>✅ {g.name}</span>
+              <span style={{color:C.green,fontSize:13,fontWeight:700}}>{fmt(g.target,true)} SAR</span>
+            </div>
+          ))}
+        </div>
+      )}
+
+      <Sheet show={showAdd} onClose={()=>setShowAdd(false)} title={lang==="ar"?"هدف جديد":"New Goal"}>
+        <input value={name} onChange={e=>setName(e.target.value)} placeholder={lang==="ar"?"اسم الهدف":"Goal name"} style={{width:"100%",background:C.card,border:"1px solid "+C.border,borderRadius:13,padding:"12px 14px",color:C.t1,fontSize:14,marginBottom:12,outline:"none",fontFamily:"inherit",boxSizing:"border-box"}}/>
+        <p style={{color:C.t3,fontSize:12,marginBottom:6}}>{lang==="ar"?"المبلغ المطلوب":"Target"}</p>
+        <div style={{fontSize:30,fontWeight:800,color:C.blue,textAlign:"center",fontFamily:"monospace",marginBottom:8}}>{parseFloat(target).toLocaleString()} SAR</div>
+        <div style={{marginBottom:14}}><NumPad onChange={setTarget}/></div>
+        <p style={{color:C.t3,fontSize:12,marginBottom:7}}>{lang==="ar"?"الأولوية":"Priority"}</p>
+        <div style={{display:"grid",gridTemplateColumns:"repeat(3,1fr)",gap:7,marginBottom:13}}>
+          {PRIORITY.map(p=>(
+            <button key={p.id} onClick={()=>setPri(p.id)} style={{background:pri===p.id?p.color+"20":C.card,border:"1px solid "+(pri===p.id?p.color:C.border),borderRadius:12,padding:"11px",color:pri===p.id?p.color:C.t3,fontSize:13,fontWeight:600,cursor:"pointer"}}>
+              {lang==="ar"?p.ar:p.en}
+            </button>
+          ))}
+        </div>
+        <p style={{color:C.t3,fontSize:12,marginBottom:7}}>{lang==="ar"?"الموعد النهائي":"Deadline"}</p>
+        <input type="date" value={deadline} onChange={e=>setDeadline(e.target.value)} style={{width:"100%",background:C.card,border:"1px solid "+C.border,borderRadius:13,padding:"12px 14px",color:C.t2,fontSize:14,marginBottom:18,outline:"none",colorScheme:"dark",fontFamily:"monospace",boxSizing:"border-box"}}/>
+        <button onClick={addGoal} disabled={!name||parseFloat(target)<=0||!deadline} style={{width:"100%",background:name&&parseFloat(target)>0&&deadline?"linear-gradient(135deg,"+C.blue+","+C.purple+")":"rgba(255,255,255,0.07)",border:"none",borderRadius:15,padding:"15px",color:name&&parseFloat(target)>0&&deadline?"#fff":C.t3,fontSize:15,fontWeight:700,cursor:"pointer"}}>
+          {lang==="ar"?"إضافة الهدف":"Add Goal"}
+        </button>
+      </Sheet>
+    </div>
+  );
+}
+
+// ─── SETTINGS ─────────────────────────────────────────────────────────────────
+function Settings({state,dispatch,lang}) {
+  const [importError,setImportError] = useState("");
+  const [importOK,setImportOK] = useState(false);
+  const fileRef = useRef();
+
+  const exportData = () => {
+    const blob = new Blob([JSON.stringify(state,null,2)],{type:"application/json"});
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = "smartfinance_backup_"+new Date().toISOString().split("T")[0]+".json";
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
+  const importData = e => {
+    const file = e.target.files[0];
+    if(!file) return;
+    setImportError(""); setImportOK(false);
+    const reader = new FileReader();
+    reader.onload = ev => {
+      try {
+        const parsed = JSON.parse(ev.target.result);
+        if(!parsed.months||!parsed.savings||!parsed.goals){ setImportError(lang==="ar"?"الملف غير صالح":"Invalid file"); return; }
+        const migrated = migrate(parsed);
+        dispatch({type:"IMPORT",payload:migrated});
+        setImportOK(true);
+        setTimeout(()=>setImportOK(false),3000);
+      } catch(err) { setImportError(lang==="ar"?"خطأ في قراءة الملف":"Error reading file"); }
+    };
+    reader.readAsText(file);
+    e.target.value="";
+  };
+
+  const totalTx = state.months.reduce((s,m)=>(m.income||[]).length+(m.expenses||[]).length+s,0);
+
+  return (
+    <div>
+      <h2 style={{color:C.t1,fontSize:20,fontWeight:800,marginBottom:16}}>{lang==="ar"?"الإعدادات":"Settings"}</h2>
+
+      <Card style={{padding:"16px 18px",marginBottom:14}}>
+        <p style={{color:C.t2,fontSize:13,fontWeight:700,marginBottom:12}}>{lang==="ar"?"ملخص البيانات":"Data Summary"}</p>
+        <div style={{display:"grid",gridTemplateColumns:"1fr 1fr 1fr",gap:8}}>
+          {[{l:lang==="ar"?"الأشهر":"Months",v:state.months.length,c:C.blue},{l:lang==="ar"?"المعاملات":"Transactions",v:totalTx,c:C.purple},{l:lang==="ar"?"الأهداف":"Goals",v:state.goals.length,c:C.green}].map((s,i)=>(
+            <div key={i} style={{background:"rgba(255,255,255,0.04)",borderRadius:12,padding:"10px",textAlign:"center",border:"1px solid "+C.border}}>
+              <p style={{color:C.t3,fontSize:10,marginBottom:3}}>{s.l}</p>
+              <p style={{color:s.c,fontSize:18,fontWeight:800}}>{s.v}</p>
+            </div>
+          ))}
+        </div>
+      </Card>
+
+      <Card style={{padding:"16px 18px",marginBottom:14}} glow={C.blue}>
+        <p style={{color:C.t2,fontSize:13,fontWeight:700,marginBottom:6}}>📤 {lang==="ar"?"تصدير البيانات":"Export Data"}</p>
+        <p style={{color:C.t3,fontSize:12,marginBottom:14,lineHeight:1.6}}>{lang==="ar"?"احفظ نسخة من بياناتك. استخدمها للنسخ الاحتياطي أو عند التحديث.":"Save a copy of your data for backup or before updates."}</p>
+        <button onClick={exportData} style={{width:"100%",background:"linear-gradient(135deg,"+C.blue+","+C.purple+")",border:"none",borderRadius:14,padding:"14px",color:"#fff",fontSize:14,fontWeight:700,cursor:"pointer"}}>
+          {lang==="ar"?"تحميل النسخة الاحتياطية":"Download Backup"}
+        </button>
+      </Card>
+
+      <Card style={{padding:"16px 18px",marginBottom:14}} glow={C.green}>
+        <p style={{color:C.t2,fontSize:13,fontWeight:700,marginBottom:6}}>📥 {lang==="ar"?"استيراد البيانات":"Import Data"}</p>
+        <p style={{color:C.t3,fontSize:12,marginBottom:14,lineHeight:1.6}}>{lang==="ar"?"استعد بياناتك من ملف JSON محفوظ مسبقاً.":"Restore your data from a previously saved JSON file."}</p>
+        {importOK && <div style={{background:"rgba(34,197,94,0.1)",border:"1px solid rgba(34,197,94,0.3)",borderRadius:10,padding:"10px 14px",marginBottom:10}}><p style={{color:C.green,fontSize:13,fontWeight:600}}>✅ {lang==="ar"?"تم الاستيراد بنجاح":"Imported successfully"}</p></div>}
+        {importError && <div style={{background:"rgba(239,68,68,0.1)",border:"1px solid rgba(239,68,68,0.3)",borderRadius:10,padding:"10px 14px",marginBottom:10}}><p style={{color:C.red,fontSize:13}}>{importError}</p></div>}
+        <input ref={fileRef} type="file" accept=".json" onChange={importData} style={{display:"none"}}/>
+        <button onClick={()=>fileRef.current&&fileRef.current.click()} style={{width:"100%",background:"rgba(34,197,94,0.1)",border:"1px solid rgba(34,197,94,0.3)",borderRadius:14,padding:"14px",color:C.green,fontSize:14,fontWeight:700,cursor:"pointer"}}>
+          {lang==="ar"?"اختيار ملف الاستيراد":"Choose Import File"}
+        </button>
+      </Card>
+
+      <Card style={{padding:"16px 18px",border:"1px solid rgba(239,68,68,0.2)"}}>
+        <p style={{color:C.red,fontSize:13,fontWeight:700,marginBottom:6}}>⚠️ {lang==="ar"?"منطقة الخطر":"Danger Zone"}</p>
+        <p style={{color:C.t3,fontSize:12,marginBottom:14,lineHeight:1.6}}>{lang==="ar"?"حذف جميع البيانات نهائياً. لا يمكن التراجع.":"Permanently delete all data. Cannot be undone."}</p>
+        <button onClick={()=>{ if(window.confirm(lang==="ar"?"هل أنت متأكد؟ سيتم حذف جميع البيانات":"Are you sure? All data will be deleted.")) dispatch({type:"RESET"}); }} style={{width:"100%",background:"rgba(239,68,68,0.1)",border:"1px solid rgba(239,68,68,0.3)",borderRadius:14,padding:"14px",color:C.red,fontSize:14,fontWeight:700,cursor:"pointer"}}>
+          {lang==="ar"?"حذف جميع البيانات":"Delete All Data"}
+        </button>
+      </Card>
+
+      <p style={{color:C.t3,fontSize:11,textAlign:"center",marginTop:20}}>SmartFinance v1.0 · {lang==="ar"?"البيانات محفوظة محلياً":"Data stored locally"}</p>
+    </div>
+  );
+}
+
+// ─── CLOSE CONFIRM ────────────────────────────────────────────────────────────
+function CloseConfirm({show,state,lang,onConfirm,onCancel}) {
+  if(!show) return null;
+  const m = state.months.find(x=>x.status==="open");
+  if(!m) return null;
+  const {income,expenses,surplus} = calcMonth(m);
+  const {fixedTaken,distributions} = surplus>0 ? distributeToGoals(surplus,state.savings.fixedGoal,state.goals) : {fixedTaken:0,distributions:[]};
+  const label = (lang==="ar"?MN_AR[m.month-1]:MN_EN[m.month-1])+" "+m.year;
+  return (
+    <div style={{position:"fixed",inset:0,zIndex:400,background:"rgba(0,0,0,0.88)",display:"flex",alignItems:"center",justifyContent:"center",padding:20}}>
+      <div style={{background:C.card,borderRadius:24,padding:22,width:"100%",maxWidth:380,border:"1px solid "+C.border}}>
+        <h3 style={{color:C.t1,fontSize:18,fontWeight:800,marginBottom:4}}>🔒 {lang==="ar"?"إغلاق الشهر":"Close Month"}</h3>
+        <p style={{color:C.t3,fontSize:13,marginBottom:18}}>{label}</p>
+        <div style={{display:"flex",flexDirection:"column",gap:7,marginBottom:16}}>
+          {[{l:lang==="ar"?"الدخل":"Income",v:income,c:C.green},{l:lang==="ar"?"المصروفات":"Expenses",v:expenses,c:C.red},{l:lang==="ar"?"الفائض":"Surplus",v:surplus,c:surplus>=0?C.green:C.red,bold:true}].map((r,i)=>(
+            <div key={i} style={{display:"flex",justifyContent:"space-between",padding:"8px 12px",background:"rgba(255,255,255,0.04)",borderRadius:10}}>
+              <span style={{color:C.t3,fontSize:13}}>{r.l}</span>
+              <span style={{color:r.c,fontSize:13,fontWeight:r.bold?700:500,fontFamily:"monospace"}}>{fmt(r.v)} SAR</span>
+            </div>
+          ))}
+        </div>
+        {surplus>0 && (fixedTaken>0||distributions.filter(d=>d.amount>0).length>0) && (
+          <div style={{background:"rgba(34,197,94,0.07)",border:"1px solid rgba(34,197,94,0.2)",borderRadius:13,padding:"12px 15px",marginBottom:16}}>
+            <p style={{color:C.green,fontSize:13,fontWeight:700,marginBottom:7}}>{lang==="ar"?"توزيع الفائض:":"Distribution:"}</p>
+            {fixedTaken>0 && <div style={{display:"flex",justifyContent:"space-between",marginBottom:4}}><span style={{color:C.t3,fontSize:12}}>🏦 {lang==="ar"?"ادخار ثابت":"Fixed"}</span><span style={{color:C.cyan,fontSize:12,fontWeight:600}}>{fmt(fixedTaken,true)} SAR</span></div>}
+            {distributions.filter(d=>d.amount>0).map(d=>{ const g=state.goals.find(x=>x.id===d.id); return g?<div key={d.id} style={{display:"flex",justifyContent:"space-between",marginBottom:4}}><span style={{color:C.t3,fontSize:12}}>🎯 {g.name}</span><span style={{color:C.purple,fontSize:12,fontWeight:600}}>{fmt(d.amount,true)} SAR</span></div>:null; })}
+          </div>
+        )}
+        <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:10}}>
+          <button onClick={onCancel} style={{background:"rgba(255,255,255,0.06)",border:"1px solid "+C.border,borderRadius:13,padding:"14px",color:C.t2,fontSize:14,fontWeight:600,cursor:"pointer"}}>{lang==="ar"?"إلغاء":"Cancel"}</button>
+          <button onClick={onConfirm} style={{background:"linear-gradient(135deg,"+C.blue+","+C.purple+")",border:"none",borderRadius:13,padding:"14px",color:"#fff",fontSize:14,fontWeight:700,cursor:"pointer"}}>{lang==="ar"?"تأكيد":"Confirm"}</button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+// ─── REDUCER ──────────────────────────────────────────────────────────────────
+function reducer(state,action) {
+  switch(action.type) {
+    case "ADD_TX": {
+      const {txType,amount,category,note,date} = action.payload;
+      const tx = {id:Date.now(),amount,category,note,date};
+      return {...state,months:state.months.map(m=>m.status!=="open"?m:txType==="income"?{...m,income:[...(m.income||[]),tx]}:{...m,expenses:[...(m.expenses||[]),tx]})};
+    }
+    case "CLOSE_MONTH": {
+      const open = state.months.find(m=>m.status==="open");
+      if(!open) return state;
+      const {income,expenses,surplus} = calcMonth(open);
+      const {fixedTaken,distributions,leftover} = surplus>0 ? distributeToGoals(surplus,state.savings.fixedGoal,state.goals) : {fixedTaken:0,distributions:[],leftover:0};
+      const updGoals = state.goals.map(g=>{ const d=distributions.find(x=>x.id===g.id); if(!d||d.amount<=0) return g; return {...g,collected:Math.min(g.collected+d.amount,g.target)}; });
+      const closed = {...open,status:"closed",closedAt:new Date().toISOString(),surplus,fixedSavingsTaken:fixedTaken,goalDistributions:distributions};
+      const nm = open.month===12?1:open.month+1, ny = open.month===12?open.year+1:open.year;
+      const newMonth = {id:monthKey(ny,nm),year:ny,month:nm,status:"open",income:[],expenses:[],createdAt:new Date().toISOString()};
+      const newTotal = state.savings.total+fixedTaken+distributions.reduce((s,d)=>s+d.amount,0)+leftover;
+      return {...state,months:[...state.months.filter(m=>m.status!=="open"),closed,newMonth],savings:{...state.savings,total:newTotal},goals:updGoals};
+    }
+    case "ADD_GOAL": { const {name,target,deadline,priority}=action.payload; return {...state,goals:[...state.goals,{id:Date.now(),name,target,deadline,priority,collected:0,completed:false}]}; }
+    case "DEL_GOAL": return {...state,goals:state.goals.filter(g=>g.id!==action.payload)};
+    case "DONE_GOAL": return {...state,goals:state.goals.map(g=>g.id===action.payload?{...g,completed:true}:g)};
+    case "SET_FIXED": return {...state,savings:{...state.savings,fixedGoal:action.payload}};
+    case "IMPORT": return {...action.payload};
+    case "RESET": return defaultState();
+    default: return state;
+  }
+}
+
+// ─── APP ──────────────────────────────────────────────────────────────────────
+function App() {
+  const [lang,setLang] = useState("ar");
+  const [page,setPage] = useState("home");
+  const [showAdd,setShowAdd] = useState(false);
+  const [showClose,setShowClose] = useState(false);
+  const [state,setState] = useState(()=>{
+    const saved = loadLocal();
+    if(saved) return migrate(saved)||defaultState();
+    return defaultState();
+  });
+
+  const dispatch = useCallback(action=>{
+    setState(prev=>{
+      const next = reducer(prev,action);
+      saveLocal(next);
+      return next;
+    });
+  },[]);
+
+  const handleNav = id => { if(id==="add"){setShowAdd(true);return;} setPage(id); };
+
+  return (
+    <div style={{background:C.bg,minHeight:"100vh",fontFamily:"Cairo,Tajawal,system-ui,sans-serif",direction:lang==="ar"?"rtl":"ltr",color:C.t1,maxWidth:430,margin:"0 auto"}}>
+      <div style={{padding:"50px 20px 10px",background:"linear-gradient(180deg,"+C.bg+" 65%,transparent)",position:"sticky",top:0,zIndex:50,display:"flex",justifyContent:"space-between",alignItems:"center"}}>
+        <div style={{display:"flex",alignItems:"center",gap:8}}>
+          <div style={{width:8,height:8,borderRadius:"50%",background:"linear-gradient(135deg,"+C.blue+","+C.purple+")",boxShadow:"0 0 8px "+C.blue+"80"}}/>
+          <span style={{color:C.t1,fontSize:16,fontWeight:800,letterSpacing:-0.5}}>SmartFinance</span>
+        </div>
+        <button onClick={()=>setLang(l=>l==="ar"?"en":"ar")} style={{background:C.card,border:"1px solid "+C.border,borderRadius:20,padding:"6px 14px",color:C.t2,fontSize:12,cursor:"pointer",fontWeight:700}}>{lang==="ar"?"EN":"عر"}</button>
+      </div>
+
+      <div style={{padding:"6px 20px 120px"}}>
+        {page==="home" && <Home state={state} onClose={()=>setShowClose(true)} lang={lang}/>}
+        {page==="history" && <History state={state} lang={lang}/>}
+        {page==="goals" && <Goals state={state} dispatch={dispatch} lang={lang}/>}
+        {page==="settings" && <Settings state={state} dispatch={dispatch} lang={lang}/>}
+      </div>
+
+      <Nav active={page} onChange={handleNav} lang={lang}/>
+
+      <Sheet show={showAdd} onClose={()=>setShowAdd(false)} title={lang==="ar"?"إضافة معاملة":"Add Transaction"}>
+        <AddTx state={state} dispatch={dispatch} lang={lang} onDone={()=>setShowAdd(false)}/>
+      </Sheet>
+
+      <CloseConfirm show={showClose} state={state} lang={lang}
+        onConfirm={()=>{dispatch({type:"CLOSE_MONTH"});setShowClose(false);}}
+        onCancel={()=>setShowClose(false)}
+      />
+    </div>
+  );
+}
+
+ReactDOM.createRoot(document.getElementById("root")).render(React.createElement(App));
+</script>
+</body>
+</html>
